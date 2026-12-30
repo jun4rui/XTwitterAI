@@ -1,6 +1,8 @@
 .translated-text {
     font-size: 0.9em;
     color: #657786;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
     margin-top: 5px;
     padding-top: 5px;
     border-top: 1px solid #e1e8ed;
