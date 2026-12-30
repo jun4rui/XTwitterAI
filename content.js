@@ -1,6 +1,13 @@
 // 从存储中获取设置，默认值
 let settings = {};
+let settingsLoaded = false;
 const translatedTextStyleName = 'translated-text';
+
+// 新版 X 的推文结构选择器
+// 顶层推文项：<div role="article" data-href="/user/status/id">
+// 正文文本：推文项内的 <span id="_r_xxx_-text">
+const TWEET_ITEM_SELECTOR = 'div[role="article"][data-href]';
+const TEXT_SPAN_SELECTOR = 'span[id$="-text"]';
 
 function initializeSettings() {
     return new Promise((resolve) => {
@@ -17,143 +24,39 @@ function initializeSettings() {
 }
 
 // 初始化设置
-initializeSettings();
+const settingsReady = initializeSettings();
 
-// 语言模型状态管理
-const languageModels = {
-    en: {loaded: false, translator: null},
-    ja: {loaded: false, translator: null},
-    ko: {loaded: false, translator: null},
-    es: {loaded: false, translator: null},
-    de: {loaded: false, translator: null}
-};
+// 翻译器缓存（按源语言 + 目标语言复用 Translator 实例）
+const translators = new Map();
+const translatorPromises = new Map();
 
-
-// 创建翻译文本的样式
-function injectStyles() {
-    const style = document.createElement('style');
-    style.textContent = ``;
-
-    if (document.head) {
-        document.head.appendChild(style);
-    } else {
-        // 如果head还不存在，则等待DOM加载完成
-        document.addEventListener('DOMContentLoaded', function () {
-            document.head.appendChild(style);
-        });
+async function getTranslator(sourceLanguage, targetLanguage) {
+    const key = `${sourceLanguage}->${targetLanguage}`;
+    if (translators.has(key)) {
+        return translators.get(key);
     }
-}
-
-injectStyles();
-
-
-// 使用MutationObserver监听按钮button[data-testid="tweet-text-show-more-link"]
-const showMoreObserver = new MutationObserver((mutations) => {
-    mutations.forEach((mutation) => {
-        mutation.addedNodes.forEach((node) => {
-            if (node.nodeType === Node.ELEMENT_NODE) {
-                // 处理"显示更多"按钮点击事件的通用函数
-                function handleShowMoreClick(targetNode) {
-                    console.log('Click more button.');
-                    // 找到相关的tweet元素并重新翻译
-                    const tweetContainer = targetNode.closest('[data-testid="tweet"]');
-                    if (tweetContainer) {
-                        // 删除已有的翻译文本
-                        const existingTranslations = tweetContainer.querySelectorAll(`.${translatedTextStyleName}`);
-                        existingTranslations.forEach(trans => trans.remove());
-
-                        // 重置翻译状态，以便重新翻译
-                        const articleElement = tweetContainer.closest('article');
-                        if (articleElement) {
-                            articleElement.removeAttribute('data-translated');
-                        }
-
-                        // 重新翻译这条推文
-                        setTimeout(() => {
-                            if (settings.isEnabled) {
-                                translateTweet(tweetContainer);
-                            }
-                        }, 100);
-                    }
-                }
-
-                // 检查新增节点是否是"显示更多"按钮
-                if (node.matches && node.matches('button[data-testid="tweet-text-show-more-link"]')) {
-                    node.addEventListener('click', () => {
-                        handleShowMoreClick(node);
-                    });
-                }
-
-                // 检查新增节点内部是否有"显示更多"按钮
-                const showMoreButtons = node.querySelectorAll && node.querySelectorAll('button[data-testid="tweet-text-show-more-link"]');
-                if (showMoreButtons) {
-                    showMoreButtons.forEach(button => {
-                        button.addEventListener('click', () => {
-                            handleShowMoreClick(button);
-                        });
-                    });
-                }
-            }
-        });
-    });
-});
-
-// 开始观察document body中"显示更多"按钮的变化
-if (document.body) {
-    showMoreObserver.observe(document.body, {
-        childList: true,
-        subtree: true
-    });
-}
-
-// 预加载语言模型
-async function preloadLanguageModels() {
-    showDownloadProgress(true);
-
-    const languages = ['en', 'ja', 'ko', 'es','de'];
-    const total = languages.length;
-    let completed = 0;
-
-    for (const lang of languages) {
-        try {
-            updateDownloadProgress((completed / total) * 100, `正在加载 ${lang} -> zh 模型 (${completed + 1}/${total})`);
-
-            // 创建翻译器实例
-            const translator = await window.Translator.create({
-                sourceLanguage: lang,
-                targetLanguage: 'zh'
-            });
-
-            // 保存翻译器实例
-            languageModels[lang].loaded = true;
-            languageModels[lang].translator = translator;
-
-            completed++;
-            const progress = (completed / total) * 100;
-            updateDownloadProgress(progress, `已加载 ${lang} -> zh 模型 (${completed}/${total})`);
-
-        } catch (error) {
-            console.error(`Failed to load model for ${lang}:`, error);
-            completed++;
-            const progress = (completed / total) * 100;
-            updateDownloadProgress(progress, `跳过 ${lang} -> zh 模型 (${completed}/${total})`);
-        }
+    if (translatorPromises.has(key)) {
+        return translatorPromises.get(key);
     }
 
-    updateDownloadProgress(100, '所有语言模型已准备就绪 ✓');
-    setTimeout(() => {
-        showDownloadProgress(false);
-    }, 2000);
+    const promise = Translator.create({
+        sourceLanguage: sourceLanguage,
+        targetLanguage: targetLanguage
+    }).then((translator) => {
+        translators.set(key, translator);
+        translatorPromises.delete(key);
+        return translator;
+    }).catch((error) => {
+        translatorPromises.delete(key);
+        throw error;
+    });
+
+    translatorPromises.set(key, promise);
+    return promise;
 }
 
 // 使用Chrome内置翻译API翻译文本
 function translateText(text, callback, sourceLanguage = 'en', targetLanguage = 'zh') {
-    // 检查源语言是否在设置的源语言列表中
-    if (!settings.sourceLanguages.includes(sourceLanguage)) {
-        callback(text);
-        return;
-    }
-
     // 检查浏览器是否支持Chrome内置翻译API
     if (!('Translator' in self)) {
         console.warn('Chrome Translator API not supported, falling back to original text');
@@ -161,30 +64,10 @@ function translateText(text, callback, sourceLanguage = 'en', targetLanguage = '
         return;
     }
 
-    // 异步翻译，使用预加载的翻译器
     (async () => {
         try {
-            let translator;
-
-            // 如果语言模型已预加载，则使用预加载的翻译器
-            if (languageModels[sourceLanguage].loaded && languageModels[sourceLanguage].translator) {
-                translator = languageModels[sourceLanguage].translator;
-            } else {
-                // 否则临时创建一个翻译器
-                translator = await window.Translator.create({
-                    sourceLanguage: sourceLanguage,
-                    targetLanguage: targetLanguage
-                });
-            }
-
-            // 执行翻译
+            const translator = await getTranslator(sourceLanguage, targetLanguage);
             const translatedText = await translator.translate(text);
-
-            // 如果是临时创建的翻译器，需要销毁
-            if (!languageModels[sourceLanguage].loaded || !languageModels[sourceLanguage].translator) {
-                await translator.destroy();
-            }
-
             callback(translatedText || text);
         } catch (error) {
             console.error("Chrome Translator API error:", error);
@@ -193,65 +76,32 @@ function translateText(text, callback, sourceLanguage = 'en', targetLanguage = '
     })();
 }
 
-// 翻译推文内容
-function translateTweet(tweetElement) {
-    // 查找推文的主要文本内容
-    const tweetTextElements = tweetElement.querySelectorAll('[data-testid="tweetText"]');
+// 已处理正文内容记录：container -> 上次翻译时的原文
+let translatedSources = new WeakMap();
+// 正在翻译的请求：container -> { text }
+let inFlightRequests = new WeakMap();
 
-    tweetTextElements.forEach(textEl => {
-        // 获取到文本的语言
-        const sourceLanguage = textEl.getAttribute('lang');
-
-        // 检查是否已经翻译过
-        if (textEl.closest('article') && textEl.closest('article').getAttribute('data-translated') === 'true') {
-            return; // 如果已翻译则跳过
-        } else {
-            // 标记该article元素已翻译
-            textEl.closest('article').setAttribute('data-translated', 'true');
+function getExistingTranslation(container) {
+    for (const child of container.children) {
+        if (child.classList && child.classList.contains(translatedTextStyleName)) {
+            return child;
         }
+    }
+    return null;
+}
 
-        // 获取原始文本
-        const originalText = textEl.innerText || textEl.textContent;
+function removeTranslationsIn(container) {
+    for (const child of Array.from(container.children)) {
+        if (child.classList && child.classList.contains(translatedTextStyleName)) {
+            child.remove();
+        }
+    }
+}
 
-        // 翻译文本
-        translateText(originalText, function (translatedText) {
-            if (translatedText !== originalText && translatedText.trim() !== '') {
-                // 创建翻译文本容器
-                const translationDiv = document.createElement('div');
-                translationDiv.className = translatedTextStyleName;
-
-                // 根据设置决定是否显示语言标签
-                let langLabel = '';
-
-                if (settings.showLanguageTag) {
-                    switch (sourceLanguage) {
-                        case 'en':
-                            langLabel = `英译${getLanguageName(settings.targetLanguage)}:`;
-                            break;
-                        case 'ja':
-                            langLabel = `日译${getLanguageName(settings.targetLanguage)}:`;
-                            break;
-                        case 'ko':
-                            langLabel = `韩译${getLanguageName(settings.targetLanguage)}:`;
-                            break;
-                        case 'es':
-                            langLabel = `西译${getLanguageName(settings.targetLanguage)}:`;
-                            break;
-                        case 'de':
-                            langLabel = `德译${getLanguageName(settings.targetLanguage)}:`;
-                            break;
-                        default:
-                            langLabel = `${sourceLanguage}译${getLanguageName(settings.targetLanguage)}:`; // 默认情况
-                    }
-                }
-
-                translationDiv.innerHTML = `<strong>${langLabel}</strong> ${translatedText}`;
-
-                // 添加到推文文本下方
-                textEl.appendChild(translationDiv);
-            }
-        }, sourceLanguage, settings.targetLanguage);
-    });
+function clearAllTranslations() {
+    document.querySelectorAll(`.${translatedTextStyleName}`).forEach(el => el.remove());
+    translatedSources = new WeakMap();
+    inFlightRequests = new WeakMap();
 }
 
 // 辅助函数：获取语言名称
@@ -269,139 +119,323 @@ function getLanguageName(langCode) {
     return languageNames[langCode] || langCode;
 }
 
-// 监听 DOM 变化以捕获动态加载的内容
+// 辅助函数：获取源语言中文简称
+function getSourceLanguageName(langCode) {
+    const sourceNames = {
+        'en': '英',
+        'ja': '日',
+        'ko': '韩',
+        'es': '西',
+        'de': '德',
+        'fr': '法',
+        'ru': '俄'
+    };
+    return sourceNames[langCode] || langCode;
+}
+
+function createTranslationElement(sourceLanguage, translatedText) {
+    const translationDiv = document.createElement('div');
+    translationDiv.className = translatedTextStyleName;
+
+    if (settings.showLanguageTag) {
+        const langLabel = `${getSourceLanguageName(sourceLanguage)}译${getLanguageName(settings.targetLanguage)}:`;
+        const strong = document.createElement('strong');
+        strong.textContent = langLabel;
+        translationDiv.appendChild(strong);
+        translationDiv.appendChild(document.createTextNode(' '));
+    }
+
+    translationDiv.appendChild(document.createTextNode(translatedText));
+    return translationDiv;
+}
+
+// 处理单个正文 span
+function processTextSpan(span) {
+    if (!settingsLoaded || !settings.isEnabled) return;
+    if (!span || !span.isConnected) return;
+
+    const container = span.parentElement;
+    if (!container) return;
+
+    // 新版 X 中部分推文（如 X 自带机翻后）没有 lang 属性，直接跳过避免误翻
+    const rawLang = container.getAttribute('lang');
+    if (!rawLang) return;
+
+    const sourceLanguage = rawLang.toLowerCase().split('-')[0];
+    const targetLanguage = (settings.targetLanguage || 'zh').toLowerCase().split('-')[0];
+
+    if (sourceLanguage === targetLanguage) return;
+    if (!settings.sourceLanguages.includes(sourceLanguage)) return;
+
+    const originalText = (span.innerText || span.textContent || '').trim();
+    if (!originalText) return;
+
+    const existingTranslation = getExistingTranslation(container);
+    if (translatedSources.get(container) === originalText && existingTranslation) {
+        return;
+    }
+
+    const pending = inFlightRequests.get(container);
+    if (pending && pending.text === originalText) {
+        return;
+    }
+
+    const request = { text: originalText };
+    inFlightRequests.set(container, request);
+
+    translateText(originalText, (translatedText) => {
+        // 请求已被新请求替换或被重置时丢弃旧结果
+        if (inFlightRequests.get(container) !== request) {
+            return;
+        }
+        inFlightRequests.delete(container);
+
+        if (!span.isConnected || !container.isConnected) return;
+        if (!settings.isEnabled) return;
+        if ((settings.targetLanguage || 'zh').toLowerCase().split('-')[0] !== targetLanguage) return;
+
+        const currentText = (span.innerText || span.textContent || '').trim();
+        if (currentText !== originalText) {
+            // 翻译期间文本发生变化（例如展开“显示更多”），重新处理
+            processTextSpan(span);
+            return;
+        }
+
+        removeTranslationsIn(container);
+
+        if (!translatedText || translatedText.trim() === '' || translatedText.trim() === originalText) {
+            translatedSources.set(container, originalText);
+            return;
+        }
+
+        const translationDiv = createTranslationElement(sourceLanguage, translatedText);
+        container.appendChild(translationDiv);
+        translatedSources.set(container, originalText);
+    }, sourceLanguage, targetLanguage);
+}
+
+// 翻译推文项中的所有正文
+function translateTweet(tweetElement) {
+    if (!tweetElement || !tweetElement.querySelectorAll) return;
+
+    if (tweetElement.matches && tweetElement.matches(TEXT_SPAN_SELECTOR)) {
+        processTextSpan(tweetElement);
+        return;
+    }
+
+    tweetElement.querySelectorAll(TEXT_SPAN_SELECTOR).forEach(span => {
+        processTextSpan(span);
+    });
+}
+
+function translateAllTweets() {
+    if (!settingsLoaded || !settings.isEnabled) return;
+    document.querySelectorAll(TWEET_ITEM_SELECTOR).forEach(tweetEl => {
+        translateTweet(tweetEl);
+    });
+}
+
+// 预加载语言模型
+async function preloadLanguageModels() {
+    const targetLanguage = settings.targetLanguage || 'zh';
+    const languages = Array.from(new Set(settings.sourceLanguages || ['en', 'ja', 'ko', 'es', 'de']));
+
+    for (const lang of languages) {
+        try {
+            await getTranslator(lang, targetLanguage);
+            console.log(`模型 ${lang} -> ${targetLanguage} 已就绪`);
+        } catch (error) {
+            console.error(`加载模型失败 ${lang}:`, error);
+        }
+    }
+}
+
+// 监听新增推文 / 正文变化
+const pendingTweets = new Set();
+const pendingSpans = new Set();
+let flushTimer = null;
+
+function enqueueNode(node) {
+    if (!node) return;
+
+    if (node.nodeType === Node.TEXT_NODE) {
+        const parent = node.parentElement;
+        if (parent && parent.closest) {
+            const span = parent.closest(TEXT_SPAN_SELECTOR);
+            if (span) pendingSpans.add(span);
+        }
+        return;
+    }
+
+    if (node.nodeType !== Node.ELEMENT_NODE) return;
+
+    // 跳过我们自己插入的译文节点，避免观察器循环触发
+    if (node.closest && node.closest(`.${translatedTextStyleName}`)) return;
+
+    if (node.closest) {
+        const closestSpan = node.closest(TEXT_SPAN_SELECTOR);
+        if (closestSpan) pendingSpans.add(closestSpan);
+    }
+
+    if (node.matches && node.matches(TEXT_SPAN_SELECTOR)) {
+        pendingSpans.add(node);
+    }
+
+    if (node.matches && node.matches(TWEET_ITEM_SELECTOR)) {
+        pendingTweets.add(node);
+    }
+
+    if (node.querySelectorAll) {
+        node.querySelectorAll(TWEET_ITEM_SELECTOR).forEach(tweet => pendingTweets.add(tweet));
+        node.querySelectorAll(TEXT_SPAN_SELECTOR).forEach(span => pendingSpans.add(span));
+    }
+}
+
+function flushPending() {
+    flushTimer = null;
+
+    const tweets = Array.from(pendingTweets);
+    const spans = Array.from(pendingSpans);
+    pendingTweets.clear();
+    pendingSpans.clear();
+
+    if (!settingsLoaded || !settings.isEnabled) return;
+
+    tweets.forEach(tweet => {
+        if (tweet.isConnected) translateTweet(tweet);
+    });
+
+    spans.forEach(span => {
+        if (span.isConnected) processTextSpan(span);
+    });
+}
+
+function scheduleFlush() {
+    if (flushTimer) return;
+    flushTimer = setTimeout(flushPending, 150);
+}
+
 const observer = new MutationObserver((mutations) => {
     mutations.forEach((mutation) => {
-        mutation.addedNodes.forEach((node) => {
-            if (node.nodeType === Node.ELEMENT_NODE) {
-                // 检查新增节点是否是推文
-                if (node.matches && (node.matches('[data-testid="tweet"]') || node.querySelector && node.querySelector('[data-testid="tweet"]'))) {
-                    // 等待一小段时间确保内容加载完成后再翻译
-                    setTimeout(() => {
-                        if (settings.isEnabled) {
-                            translateTweet(node);
-                        }
-                    }, 300);
-                }
+        if (mutation.type === 'characterData') {
+            const parent = mutation.target.parentElement;
+            if (parent && parent.closest) {
+                const span = parent.closest(TEXT_SPAN_SELECTOR);
+                if (span) pendingSpans.add(span);
             }
-        });
+            return;
+        }
+
+        mutation.addedNodes.forEach(enqueueNode);
     });
+
+    if (pendingTweets.size || pendingSpans.size) {
+        scheduleFlush();
+    }
 });
 
-// 开始观察整个文档的变化
-if (document.body) {
-    observer.observe(document.body, {
-        childList: true,
-        subtree: true
-    });
-} else {
-    // 如果 body 还不存在，则等待它出现
-    new MutationObserver((mutations, obs) => {
-        if (document.body) {
-            observer.observe(document.body, {
-                childList: true,
-                subtree: true
-            });
-
-            obs.disconnect();
+// 监听“显示更多”按钮点击（新版按钮没有 data-testid，通过所在正文容器关联）
+function findDirectTextSpan(container) {
+    for (const child of container.children) {
+        if (child.matches && child.matches(TEXT_SPAN_SELECTOR)) {
+            return child;
         }
-    }).observe(document, {childList: true, subtree: true});
+    }
+    return null;
 }
+
+function scheduleRetranslate(span, delay) {
+    setTimeout(() => {
+        if (!span || !span.isConnected) return;
+        if (!settingsLoaded || !settings.isEnabled) return;
+        processTextSpan(span);
+    }, delay);
+}
+
+document.addEventListener('click', (event) => {
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+
+    const button = target.closest('button');
+    if (!button || !button.parentElement) return;
+
+    const span = findDirectTextSpan(button.parentElement);
+    if (!span) return;
+
+    // React 更新文本可能有延迟，多触发几次确保展开后的全文被重新翻译
+    scheduleRetranslate(span, 150);
+    scheduleRetranslate(span, 600);
+    scheduleRetranslate(span, 1200);
+}, true);
 
 // 监听来自popup的消息
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     if (request.action === "toggleTranslation") {
-        settings.isEnabled = request.enabled;
-        chrome.storage.sync.set({isEnabled: settings.isEnabled}, function () {
-            console.log("Translation enabled status is now " + settings.isEnabled);
+        settingsReady.then(() => {
+            settings.isEnabled = request.enabled;
+            chrome.storage.sync.set({isEnabled: settings.isEnabled}, function () {
+                console.log("Translation enabled status is now " + settings.isEnabled);
+            });
+
+            if (settings.isEnabled) {
+                translateAllTweets();
+            } else {
+                clearAllTranslations();
+                pendingTweets.clear();
+                pendingSpans.clear();
+            }
+
+            sendResponse({success: true, isEnabled: settings.isEnabled});
         });
-
-        // 如果启用了翻译且页面上有未翻译的推文，则翻译它们
-        if (settings.isEnabled) {
-            const tweetElements = document.querySelectorAll('[data-testid="tweet"]');
-            tweetElements.forEach(tweetEl => {
-                if (!tweetEl.closest('article') || tweetEl.closest('article').getAttribute('data-translated') !== 'true') {
-                    translateTweet(tweetEl);
-                }
-            });
-        } else {
-            // 如果禁用翻译，则移除所有翻译文本
-            const translatedElements = document.querySelectorAll(`.${translatedTextStyleName}`);
-            translatedElements.forEach(el => el.remove());
-
-            // 移除标记
-            const articles = document.querySelectorAll('article[data-translated]');
-            articles.forEach(article => article.removeAttribute('data-translated'));
-        }
-
-        sendResponse({success: true, isEnabled: settings.isEnabled});
+        return true;
     } else if (request.action === "getStatus") {
-        sendResponse({isEnabled: settings.isEnabled});
+        settingsReady.then(() => {
+            sendResponse({isEnabled: settings.isEnabled});
+        });
+        return true;
     } else if (request.action === "updateOptions") {
-        settings = request.options;
-        console.log("Options updated", settings);
+        settingsReady.then(() => {
+            settings = Object.assign({
+                isEnabled: true,
+                targetLanguage: 'zh',
+                sourceLanguages: ['en', 'ja', 'ko', 'es', 'de'],
+                showLanguageTag: true
+            }, request.options || {});
+            console.log("Options updated", settings);
 
-        // 根据新设置重新处理页面
-        if (settings.isEnabled) {
-            const tweetElements = document.querySelectorAll('[data-testid="tweet"]');
-            tweetElements.forEach(tweetEl => {
-                // 移除之前的翻译
-                const existingTranslations = tweetEl.querySelectorAll(`.${translatedTextStyleName}`);
-                existingTranslations.forEach(trans => trans.remove());
+            clearAllTranslations();
+            pendingTweets.clear();
+            pendingSpans.clear();
 
-                // 移除标记以便重新翻译
-                const articleElement = tweetEl.closest('article');
-                if (articleElement) {
-                    articleElement.removeAttribute('data-translated');
-                }
+            if (settings.isEnabled) {
+                translateAllTweets();
+            }
 
-                translateTweet(tweetEl);
-            });
-        } else {
-            // 如果禁用翻译，则移除所有翻译文本
-            const translatedElements = document.querySelectorAll(`.${translatedTextStyleName}`);
-            translatedElements.forEach(el => el.remove());
-
-            // 移除标记
-            const articles = document.querySelectorAll('article[data-translated]');
-            articles.forEach(article => article.removeAttribute('data-translated'));
-        }
-
-        sendResponse({success: true, settings: settings});
+            sendResponse({success: true, settings: settings});
+        });
+        return true;
     } else if (request.action === "preloadLanguageModels") {
-        // 预加载语言模型
-        preloadLanguageModels();
+        settingsReady.then(() => preloadLanguageModels());
         sendResponse({success: true});
+        return true;
     }
 
-    return true; // 保持消息通道开放以进行异步响应
+    return true;
 });
 
-// 页面完全加载后执行一次翻译
-if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', function () {
-        // 翻译页面上所有现有的推文
-        if (settings.isEnabled) {
-            const tweetElements = document.querySelectorAll('[data-testid="tweet"]');
-            tweetElements.forEach(tweetEl => {
-                translateTweet(tweetEl);
-                const articleElement = tweetEl.closest('article');
-                if (articleElement) {
-                    articleElement.setAttribute('data-tweet-translated', 'true');
-                }
-            });
-        }
-    });
-} else {
-    // 翻译页面上所有现有的推文
-    if (settings.isEnabled) {
-        const tweetElements = document.querySelectorAll('[data-testid="tweet"]');
-        tweetElements.forEach(tweetEl => {
-            translateTweet(tweetEl);
-            const articleElement = tweetEl.closest('article');
-            if (articleElement) {
-                articleElement.setAttribute('data-tweet-translated', 'true');
-            }
+// 设置加载完成后：处理页面上已有推文并开始观察变化
+settingsReady.then(() => {
+    settingsLoaded = true;
+
+    if (document.body) {
+        observer.observe(document.body, {
+            childList: true,
+            subtree: true,
+            characterData: true
         });
     }
-}
+
+    if (settings.isEnabled) {
+        translateAllTweets();
+    }
+});
