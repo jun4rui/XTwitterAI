@@ -307,9 +307,9 @@ function createTranslationElement(sourceLanguage, parts) {
     if (settings.showLanguageTag) {
         const langLabel = `${getSourceLanguageName(sourceLanguage)}译${getLanguageName(settings.targetLanguage)}:`;
         const strong = document.createElement('strong');
+        strong.className = 'translated-text-label';
         strong.textContent = langLabel;
         translationDiv.appendChild(strong);
-        translationDiv.appendChild(document.createTextNode(' '));
     }
 
     parts.forEach(part => {
