@@ -1,12 +1,23 @@
 .translated-text {
-    font-size: 0.9em;
-    color: #657786;
+    font-size: 0.95em;
+    line-height: 1.65;
+    letter-spacing: 0.01em;
+    color: inherit;
+    color: color-mix(in srgb, currentColor 82%, transparent);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
-    margin-top: 5px;
-    padding-top: 5px;
-    border-top: 1px solid #e1e8ed;
-    font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "WenQuanYi Micro Hei", "Noto Sans CJK SC", sans-serif;
+    margin-top: 6px;
+    padding-top: 6px;
+    border-top: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+    font-family: "Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Source Han Sans SC", "WenQuanYi Micro Hei", system-ui, sans-serif;
+    font-weight: 400;
+}
+
+.translated-text-label {
+    display: block;
+    margin-bottom: 2px;
+    font-weight: 600;
+    color: inherit;
 }
 
 .translation-controls {
